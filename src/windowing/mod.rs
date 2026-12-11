@@ -9,10 +9,10 @@ pub use event_loop::event_loop;
 use log::{trace, warn};
 #[allow(unused_imports)]
 pub use window::{Window, WindowBuilder, WindowLevel};
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, PostMessageW, HWND_BROADCAST, SC_MONITORPOWER, WM_SYSCOMMAND};
 
 use crate::runtime::Timer;
 use crate::Result;
@@ -54,4 +54,13 @@ pub async fn poll_for_click_outside_of_rect(interval: Duration, rect: RECT) {
 
 fn pt_in_rect(pt: POINT, rect: RECT) -> bool {
     pt.x >= rect.left && pt.x <= rect.right && pt.y >= rect.top && pt.y <= rect.bottom
+}
+
+/// Asks Windows to power down every screen. Mouse or keyboard input wakes them.
+pub fn turn_off_screens() {
+    const SCREEN_OFF: isize = 2;
+    unsafe {
+        PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize), LPARAM(SCREEN_OFF))
+            .unwrap_or_else(|err| warn!("Failed to turn off the screens: {err}"));
+    }
 }

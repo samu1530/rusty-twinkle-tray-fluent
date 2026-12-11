@@ -167,6 +167,17 @@ impl Window {
         self.hwnd
     }
 
+    /// Shows an existing window that may be minimized or behind others
+    pub fn bring_to_front(&self) {
+        unsafe {
+            if IsIconic(self.hwnd).as_bool() {
+                ShowWindow(self.hwnd, SW_RESTORE);
+            }
+        }
+        self.set_foreground();
+        self.focus();
+    }
+
     pub fn set_foreground(&self) -> bool {
         unsafe { SetForegroundWindow(self.hwnd).as_bool() }
     }
@@ -301,7 +312,9 @@ impl Window {
                 trace!("Destroying window data");
                 // Here we really need a 'mut' pointer, but we erase the pointer first so it should be fine
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(Box::from_raw(window_data as *mut WindowData));
+                if !window_data.is_null() {
+                    drop(Box::from_raw(window_data as *mut WindowData));
+                }
                 // the event loop implementation currently doesn't handle quit messages
                 // PostQuitMessage(0);
             }

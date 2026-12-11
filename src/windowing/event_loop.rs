@@ -11,7 +11,7 @@ use windows::Win32::System::Threading::{
     CreateEventExW, ResetEvent, SetEvent, CREATE_EVENT_INITIAL_SET, CREATE_EVENT_MANUAL_RESET, EVENT_MODIFY_STATE, INFINITE,
     SYNCHRONIZATION_SYNCHRONIZE
 };
-use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, QS_ALLINPUT, WM_HOTKEY};
+use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_HOTKEY};
 
 use crate::runtime::process_timers_for_current_thread;
 use crate::Result;
@@ -104,6 +104,10 @@ pub fn event_loop<F: Future<Output = Result<()>>>(fut: F) -> Result<()> {
 
         notifier.reset();
         notifier.awake.store(false, Ordering::SeqCst);
+        // A wake up that arrived while we were still marked as awake didn't signal the event
+        if notifier.notified.load(Ordering::SeqCst) {
+            continue;
+        }
 
         match wait_for(&[notifier.handle()], next_timer)? {
             WaitResult::Handle(_) => {}
@@ -126,7 +130,8 @@ fn wait_for(handles: &[HANDLE], timeout: Option<Duration>) -> windows::core::Res
     let timeout = timeout
         .and_then(|d| d.as_millis().try_into().ok())
         .unwrap_or(INFINITE);
-    let result = unsafe { MsgWaitForMultipleObjects(Some(handles), false, timeout, QS_ALLINPUT) };
+    // MWMO_INPUTAVAILABLE: also return for messages that are already queued
+    let result = unsafe { MsgWaitForMultipleObjectsEx(Some(handles), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
     match result {
         r if (SUCCESS..SUCCESS + handles.len() as u32).contains(&r.0) => Ok(WaitResult::Handle((r.0 - SUCCESS) as usize)),
         r if r.0 == SUCCESS + handles.len() as u32 => Ok(WaitResult::Message),

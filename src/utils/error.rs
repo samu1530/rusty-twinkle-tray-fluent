@@ -1,4 +1,3 @@
-use std::backtrace::Backtrace;
 use std::borrow::Cow;
 use std::fmt::{Debug, Display, Formatter};
 use std::num::{ParseFloatError, ParseIntError};
@@ -8,46 +7,23 @@ use std::str::ParseBoolError;
 use betrayer::{ErrorSource, TrayError};
 use windows::core::{Error, HRESULT};
 use windows::Win32::Foundation::{NO_ERROR, WIN32_ERROR};
-use crate::windowing::hotkey::ParseKeyCombinationError;
+use crate::keys::ParseKeyCombinationError;
 
 pub type Result<T> = std::result::Result<T, TracedError>;
 
-pub enum Trace {
-    Backtrace(Box<Backtrace>),
-    Location(Location<'static>)
-}
+/// Where an error was passed on first
+pub struct Trace(Location<'static>);
 
 impl Trace {
     #[track_caller]
     pub fn capture() -> Self {
-        //let capture = Backtrace::capture();
-        //match capture.status() {
-        //    BacktraceStatus::Captured => Self::Backtrace(Box::new(capture)),
-        //    _ => Self::Location(*Location::caller())
-        //}
-        Self::Location(*Location::caller())
-    }
-
-    pub fn is_backtrace(&self) -> bool {
-        matches!(self, Self::Backtrace(_))
-    }
-}
-
-impl Debug for Trace {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Trace::Backtrace(capture) => Debug::fmt(capture, f),
-            Trace::Location(location) => Debug::fmt(location, f)
-        }
+        Self(*Location::caller())
     }
 }
 
 impl Display for Trace {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Trace::Backtrace(capture) => Display::fmt(capture, f),
-            Trace::Location(location) => Display::fmt(location, f)
-        }
+        Display::fmt(&self.0, f)
     }
 }
 
@@ -59,7 +35,7 @@ enum InnerError {
 
 pub struct TracedError {
     inner: InnerError,
-    backtrace: Trace
+    location: Trace
 }
 
 impl TracedError {
@@ -72,7 +48,7 @@ impl TracedError {
     }
 
     pub fn trace(&self) -> &Trace {
-        &self.backtrace
+        &self.location
     }
 }
 
@@ -88,16 +64,8 @@ impl Debug for TracedError {
             InnerError::External(err) => debug.field("message", &FromDisplay(err))
         };
 
-        if !self.backtrace.is_backtrace() {
-            debug.field("location", &FromDisplay(&self.backtrace));
-        }
-
-        debug.finish()?;
-        if self.backtrace.is_backtrace() {
-            write!(f, "\n{}", self.backtrace)?;
-        }
-
-        Ok(())
+        debug.field("location", &FromDisplay(&self.location));
+        debug.finish()
     }
 }
 
@@ -126,7 +94,7 @@ impl From<&'static str> for TracedError {
     fn from(value: &'static str) -> Self {
         Self {
             inner: InnerError::String(value.into()),
-            backtrace: Trace::capture()
+            location: Trace::capture()
         }
     }
 }
@@ -136,7 +104,7 @@ impl From<String> for TracedError {
     fn from(value: String) -> Self {
         Self {
             inner: InnerError::String(value.into()),
-            backtrace: Trace::capture()
+            location: Trace::capture()
         }
     }
 }
@@ -146,7 +114,7 @@ impl From<Error> for TracedError {
     fn from(value: Error) -> Self {
         Self {
             inner: InnerError::Win(value),
-            backtrace: Trace::capture()
+            location: Trace::capture()
         }
     }
 }
@@ -156,7 +124,7 @@ impl From<ParseBoolError> for TracedError {
     fn from(value: ParseBoolError) -> Self {
         Self {
             inner: InnerError::External(value.into()),
-            backtrace: Trace::capture()
+            location: Trace::capture()
         }
     }
 }
@@ -166,7 +134,7 @@ impl From<ParseIntError> for TracedError {
     fn from(value: ParseIntError) -> Self {
         Self {
             inner: InnerError::External(value.into()),
-            backtrace: Trace::capture()
+            location: Trace::capture()
         }
     }
 }
@@ -176,7 +144,7 @@ impl From<ParseFloatError> for TracedError {
     fn from(value: ParseFloatError) -> Self {
         Self {
             inner: InnerError::External(value.into()),
-            backtrace: Trace::capture()
+            location: Trace::capture()
         }
     }
 }
@@ -186,7 +154,7 @@ impl From<ParseKeyCombinationError> for TracedError {
     fn from(value: ParseKeyCombinationError) -> Self {
         Self {
             inner: InnerError::External(value.into()),
-            backtrace: Trace::capture()
+            location: Trace::capture()
         }
     }
 }
@@ -202,7 +170,7 @@ impl From<TrayError> for TracedError {
         };
         Self {
             inner,
-            backtrace: Trace::Location(*value.location())
+            location: Trace(*value.location())
         }
     }
 }
@@ -215,7 +183,7 @@ impl From<std::io::Error> for TracedError {
                 None => InnerError::External(Box::new(value)),
                 Some(raw) => InnerError::Win(Error::from(WIN32_ERROR(raw as _)))
             },
-            backtrace: Trace::capture()
+            location: Trace::capture()
         }
     }
 }
@@ -234,9 +202,14 @@ pub trait TracedResultEx<T> {
 
 impl<T> TracedResultEx<T> for Result<T> {
     fn to_win_result(self) -> windows::core::Result<T> {
-        self.map_err(|err| match err.inner {
-            InnerError::Win(err) => err,
-            _ => Error::from(NO_ERROR)
+        self.map_err(|err| {
+            // Only a code makes it through, so keep the details in the log
+            log::warn!("Error in a callback: {err:?}");
+            match err.inner {
+                InnerError::Win(err) => err,
+                // Success on purpose: XAML may end the app over a failing handler
+                _ => Error::from(NO_ERROR)
+            }
         })
     }
 }

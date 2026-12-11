@@ -1,0 +1,3 @@
+<ContentControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                FontFamily="Segoe UI" IsTabStop="False"
+                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>

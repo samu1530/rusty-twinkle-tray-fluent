@@ -45,26 +45,31 @@ impl From<&str> for MonitorPath {
 pub struct Monitor {
     name: String,
     path: MonitorPath,
-    hmonitor: HMONITOR
+    hmonitor: HMONITOR,
+    /// Which of the displays behind `hmonitor` this is. Mirrored displays share one.
+    index: usize
 }
 
 impl Monitor {
     pub fn find_all() -> Result<Vec<Monitor>> {
-        let monitors = find_all_gdi_monitors()?;
+        let screens = find_all_gdi_monitors()?;
+        let mut found: Vec<Monitor> = Vec::new();
 
-        find_all_paths()?
-            .into_iter()
-            .map(|display| {
-                let (name, path) = get_name_and_path(&display)?;
+        for display in find_all_paths()? {
+            let monitor = get_name_and_path(&display).and_then(|(name, path)| {
                 let gdi = get_gdi_name(&display)?;
-                let hmonitor = monitors.iter().find(|(n, _)| n == &gdi).some()?.1;
-                Ok(Monitor { name, path, hmonitor })
-            })
-            .filter(|r| r
-                .as_ref()
-                .map(|m| !m.path.0.as_os_str().is_empty())
-                .unwrap_or(false))
-            .collect()
+                let hmonitor = screens.iter().find(|(n, _)| n == &gdi).some()?.1;
+                let index = found.iter().filter(|m| m.hmonitor == hmonitor).count();
+                Ok(Monitor { name, path, hmonitor, index })
+            });
+            match monitor {
+                Ok(monitor) if !monitor.path.0.as_os_str().is_empty() => found.push(monitor),
+                Ok(_) => {}
+                Err(err) => log::debug!("Skipping a display: {err}")
+            }
+        }
+
+        Ok(found)
     }
 
     pub fn name(&self) -> &str {
@@ -75,7 +80,7 @@ impl Monitor {
     }
 
     pub fn open(&self) -> Result<MonitorConnection> {
-        MonitorConnection::open(self.hmonitor)
+        MonitorConnection::open(self.hmonitor, self.index)
     }
 }
 
@@ -84,32 +89,22 @@ pub struct MonitorConnection {
 }
 
 impl MonitorConnection {
-    fn open(monitor: HMONITOR) -> Result<Self> {
-        win_assert!({
-            let mut n = 0;
-            unsafe {
-                GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut n)?;
-            };
-            n == 1
-        });
-        let mut physical_monitor = PHYSICAL_MONITOR::default();
-        unsafe { GetPhysicalMonitorsFromHMONITOR(monitor, std::slice::from_mut(&mut physical_monitor))? };
+    fn open(monitor: HMONITOR, index: usize) -> Result<Self> {
+        let mut count = 0;
+        unsafe { GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut count)? };
+        win_assert!(count > 0);
+        let mut physical = vec![PHYSICAL_MONITOR::default(); count as usize];
+        unsafe { GetPhysicalMonitorsFromHMONITOR(monitor, &mut physical)? };
 
-        Ok(Self {
-            handle: physical_monitor.hPhysicalMonitor
-        })
+        let chosen = Self {
+            handle: physical.swap_remove(index.min(physical.len() - 1)).hPhysicalMonitor
+        };
+        // Dropping closes the ones that aren't needed
+        for other in physical {
+            drop(Self { handle: other.hPhysicalMonitor });
+        }
+        Ok(chosen)
     }
-
-    /*
-    Seems to be broken
-    pub fn get_capabilities(&self) -> Result<MonitorCapabilities> {
-        let mut caps = 0;
-        let mut temps = 0;
-        dbg!(unsafe {  GetMonitorCapabilities(self.handle, &mut caps, &mut temps)});
-        dbg!(unsafe { GetLastError()});
-        Ok(MonitorCapabilities::from_bits_truncate(dbg!(caps)))
-    }
-     */
 
     pub fn get_brightness(&self) -> Result<(u32, RangeInclusive<u32>)> {
         let mut min = 0;
@@ -123,29 +118,22 @@ impl MonitorConnection {
         unsafe { BOOL(SetMonitorBrightness(self.handle, new)).ok()? };
         Ok(())
     }
-    
-    pub fn save_settings(&self) -> Result<()> {
-        unsafe { BOOL(SaveCurrentMonitorSettings(self.handle)).ok()? };
+
+    /// Reads a DDC/CI (VCP) feature and returns `(current, maximum)`.
+    pub fn get_vcp(&self, code: u8) -> Result<(u32, u32)> {
+        let mut current = 0;
+        let mut max = 0;
+        unsafe { BOOL(GetVCPFeatureAndVCPFeatureReply(self.handle, code, None, &mut current, Some(&mut max))).ok()? };
+        Ok((current, max))
+    }
+
+    pub fn set_vcp(&self, code: u8, value: u32) -> Result<()> {
+        unsafe { BOOL(SetVCPFeature(self.handle, code, value)).ok()? };
         Ok(())
     }
-    
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::utils::error::Result;
-
-    #[test]
-    fn caps() -> Result<()> {
-        for monitor in Monitor::find_all()? {
-            println!("{}", monitor.name());
-            let conn = monitor.open()?;
-            let (current, range) = conn.get_brightness()?;
-            println!("\tbrightness: {} / {}-{}", current, range.start(), range.end());
-            conn.set_brightness(*range.start())?;
-            //println!("\tcaps: {:?}", conn.get_capabilities()?);
-        }
+    pub fn save_settings(&self) -> Result<()> {
+        unsafe { BOOL(SaveCurrentMonitorSettings(self.handle)).ok()? };
         Ok(())
     }
 }
@@ -156,27 +144,6 @@ impl Drop for MonitorConnection {
     }
 }
 
-/*
-bitflags! {
-
-    #[derive(Debug, Copy, Clone)]
-    pub struct MonitorCapabilities: u32 {
-        const BRIGHTNESS = MC_CAPS_BRIGHTNESS;
-        const COLOR_TEMPERATURE = MC_CAPS_COLOR_TEMPERATURE;
-        const CONTRAST = MC_CAPS_CONTRAST;
-        const DEGAUSS = MC_CAPS_DEGAUSS;
-        const DISPLAY_AREA_POSITION = MC_CAPS_DISPLAY_AREA_POSITION;
-        const DISPLAY_AREA_SIZE = MC_CAPS_DISPLAY_AREA_SIZE;
-        const MONITOR_TECHNOLOGY_TYPE = MC_CAPS_MONITOR_TECHNOLOGY_TYPE;
-        const RED_GREEN_BLUE_DRIVE = MC_CAPS_RED_GREEN_BLUE_DRIVE;
-        const RED_GREEN_BLUE_GAIN = MC_CAPS_RED_GREEN_BLUE_GAIN;
-        const RESTORE_FACTORY_COLOR_DEFAULTS = MC_CAPS_RESTORE_FACTORY_COLOR_DEFAULTS;
-        const RESTORE_FACTORY_DEFAULTS = MC_CAPS_RESTORE_FACTORY_DEFAULTS;
-        const RESTORE_FACTORY_DEFAULTS_ENABLES_MONITOR_SETTINGS = MC_RESTORE_FACTORY_DEFAULTS_ENABLES_MONITOR_SETTINGS;
-    }
-}
- */
-
 type GdiName = WStr<32>;
 mod paths {
     use std::mem::size_of;
@@ -186,31 +153,41 @@ mod paths {
         DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
         DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS
     };
-    use windows::Win32::Foundation::WIN32_ERROR;
+    use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, WIN32_ERROR};
 
     use super::{GdiName, MonitorPath, WStr};
     use crate::utils::error::Result;
 
     pub fn find_all_paths() -> Result<Vec<DISPLAYCONFIG_PATH_INFO>> {
-        unsafe {
+        // The displays can change between asking for the size and reading
+        for _ in 0..3 {
             let mut path_count = 0;
             let mut mode_count = 0;
-            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)?;
+            unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)? };
 
             let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
             let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
 
-            QueryDisplayConfig(
-                QDC_ONLY_ACTIVE_PATHS,
-                &mut path_count,
-                paths.as_mut_ptr(),
-                &mut mode_count,
-                modes.as_mut_ptr(),
-                None
-            )?;
-
-            Ok(paths)
+            let result = unsafe {
+                QueryDisplayConfig(
+                    QDC_ONLY_ACTIVE_PATHS,
+                    &mut path_count,
+                    paths.as_mut_ptr(),
+                    &mut mode_count,
+                    modes.as_mut_ptr(),
+                    None
+                )
+            };
+            match result {
+                Ok(()) => {
+                    paths.truncate(path_count as usize);
+                    return Ok(paths);
+                }
+                Err(err) if err.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() => continue,
+                Err(err) => return Err(err.into())
+            }
         }
+        Err("The display configuration keeps changing".into())
     }
 
     pub(super) fn get_gdi_name(path: &DISPLAYCONFIG_PATH_INFO) -> Result<GdiName> {
@@ -258,16 +235,15 @@ mod gdi {
     use crate::utils::error::Result;
 
     fn find_all_hmonitors() -> Result<Vec<HMONITOR>> {
-        unsafe {
-            let result = Box::into_raw(Box::default());
-            unsafe extern "system" fn enum_func(hm: HMONITOR, _: HDC, _: *mut RECT, result: LPARAM) -> BOOL {
-                let result = &mut *(result.0 as *mut Vec<HMONITOR>);
-                result.push(hm);
-                TRUE
-            }
-            EnumDisplayMonitors(None, None, Some(enum_func), LPARAM(result as _)).ok()?;
-            Ok(*Box::from_raw(result))
+        unsafe extern "system" fn enum_func(hm: HMONITOR, _: HDC, _: *mut RECT, result: LPARAM) -> BOOL {
+            let result = &mut *(result.0 as *mut Vec<HMONITOR>);
+            result.push(hm);
+            TRUE
         }
+
+        let mut result: Vec<HMONITOR> = Vec::new();
+        unsafe { EnumDisplayMonitors(None, None, Some(enum_func), LPARAM(&mut result as *mut Vec<HMONITOR> as _)).ok()? };
+        Ok(result)
     }
 
     fn get_gdi_name(hm: HMONITOR) -> Result<GdiName> {

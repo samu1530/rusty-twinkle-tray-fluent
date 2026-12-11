@@ -1,30 +1,82 @@
+//! The settings and their file format. No platform code, so it can be tested
+//! anywhere; `storage` decides where the file lives.
+
 use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write};
-use std::os::windows::ffi::OsStringExt;
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::io::{BufRead, Write};
+use std::str::FromStr;
 
 use log::{debug, warn};
-use windows::core::imp::CoTaskMemFree;
-use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
+use crate::color::Rgb;
+use crate::keys::{KeyCombination, Modifier, VirtualKey};
 use crate::monitors::MonitorPath;
-use crate::Result;
-use crate::windowing::hotkey::{KeyCombination, Modifier, VirtualKey};
+use crate::schedule::{self, ScheduleEntry};
+
+/// What the "Turn off displays" button does (same choices as Twinkle Tray).
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum SleepAction {
+    /// Ask Windows to power down all screens; mouse or keyboard wakes them.
+    Software,
+    /// Send the DDC/CI power command to every monitor.
+    Hardware,
+    Both
+}
+
+impl SleepAction {
+    pub const ALL: [SleepAction; 3] = [SleepAction::Software, SleepAction::Hardware, SleepAction::Both];
+
+    pub fn uses_hardware(self) -> bool {
+        matches!(self, SleepAction::Hardware | SleepAction::Both)
+    }
+
+    pub fn uses_software(self) -> bool {
+        matches!(self, SleepAction::Software | SleepAction::Both)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            SleepAction::Software => "Software",
+            SleepAction::Hardware => "Hardware",
+            SleepAction::Both => "Both"
+        }
+    }
+}
+
+impl FromStr for SleepAction {
+    type Err = ();
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL.into_iter().find(|a| a.name() == name).ok_or(())
+    }
+}
+
+/// VCP 0xD6 values offered for powering a monitor off: standby, off, or both.
+pub const POWER_OFF_VALUES: [u32; 3] = [4, 5, 6];
 
 #[derive(Debug)]
 pub struct Config {
+    /// There are changes that are not in the file yet
     pub dirty: bool,
     pub restore_from_config: bool,
     pub use_prioritized_autostart: bool,
-    pub icon_scoll_enabled: bool,
+    pub icon_scroll_enabled: bool,
     pub icon_scroll_step_size: f32,
     pub hotkeys_enabled: bool,
     pub hotkey_step_size: f32,
     pub brightness_increase_hotkey: KeyCombination,
     pub brightness_decrease_hotkey: KeyCombination,
+    pub sleep_button_enabled: bool,
+    pub sleep_action: SleepAction,
+    pub ddc_power_off_value: u32,
+    /// One slider moves all monitors
+    pub linked_levels: bool,
+    /// `None` follows the Windows accent color
+    pub slider_color: Option<Rgb>,
+    /// `None` follows the Windows theme
+    pub background_color: Option<Rgb>,
+    pub schedule: Vec<ScheduleEntry<MonitorPath>>,
+    pub schedule_individual: bool,
+    pub schedule_at_startup: bool,
     pub monitors: BTreeMap<MonitorPath, MonitorSettings>
 }
 
@@ -34,13 +86,22 @@ impl Default for Config {
             dirty: true,
             restore_from_config: true,
             use_prioritized_autostart: false,
-            icon_scoll_enabled: false,
+            icon_scroll_enabled: false,
             icon_scroll_step_size: 5.0,
             hotkeys_enabled: false,
             hotkey_step_size: 10.0,
             brightness_increase_hotkey: KeyCombination::from(([Modifier::Alt], VirtualKey::F1)),
             brightness_decrease_hotkey: KeyCombination::from(([Modifier::Alt], VirtualKey::F2)),
-            monitors: Default::default(),
+            sleep_button_enabled: true,
+            sleep_action: SleepAction::Software,
+            ddc_power_off_value: 5,
+            linked_levels: false,
+            slider_color: None,
+            background_color: None,
+            schedule: Vec::new(),
+            schedule_individual: false,
+            schedule_at_startup: true,
+            monitors: Default::default()
         }
     }
 }
@@ -49,65 +110,187 @@ impl Default for Config {
 pub struct MonitorSettings {
     pub saved_brightness: Option<u32>,
     pub custom_name: Option<String>,
-    pub position: Option<i32>
+    pub position: Option<i32>,
+    pub saved_contrast: Option<u32>,
+    pub show_contrast: bool,
+    pub show_volume: bool,
+    pub show_power_button: bool
+}
+
+impl MonitorSettings {
+    fn is_default(&self) -> bool {
+        self.saved_brightness.is_none()
+            && self.custom_name.is_none()
+            && self.position.is_none()
+            && self.saved_contrast.is_none()
+            && !self.show_contrast
+            && !self.show_volume
+            && !self.show_power_button
+    }
+}
+
+/// Returns whether `value` could be read
+fn set<T: FromStr>(target: &mut T, value: &str) -> bool {
+    value.parse().map(|v| *target = v).is_ok()
+}
+
+fn set_some<T: FromStr>(target: &mut Option<T>, value: &str) -> bool {
+    value.parse().map(|v| *target = Some(v)).is_ok()
+}
+
+fn set_step(target: &mut f32, value: &str) -> bool {
+    // A negative step reverses the direction
+    let step = value.parse::<f32>().ok().filter(|s| (0.5..=100.0).contains(&s.abs()));
+    step.map(|s| *target = s).is_some()
+}
+
+fn set_level(target: &mut Option<u32>, value: &str) -> bool {
+    value.parse::<u32>().map(|v| *target = Some(v.min(100))).is_ok()
 }
 
 impl Config {
-    pub fn path() -> &'static Path {
-        static PATH: OnceLock<PathBuf> = OnceLock::new();
-        PATH.get_or_init(|| {
-            unsafe { SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, None) }
-                .map(|ptr| unsafe {
-                    let osstr = OsString::from_wide(ptr.as_wide());
-                    CoTaskMemFree(ptr.as_ptr() as _);
-                    osstr
-                })
-                .map(PathBuf::from)
-                .unwrap_or_else(|err| {
-                    log::warn!("Failed to retrieve AppData location: {}", err);
-                    log::info!("Falling back to current directory...");
-                    PathBuf::from(".")
-                })
-                .join("rusty-twinkle-tray.ini")
-        })
-    }
-
-    pub fn restore() -> Result<Config> {
-        let mut config = Self::default();
-        if Self::path().exists() {
-            config.load()?;
-        }
-        Ok(config)
-    }
-
-    pub fn save_if_dirty(&self) -> Result<()> {
-        if self.dirty {
-            self.save()?;
-        }
-        Ok(())
-    }
-
     pub fn monitor(&mut self, path: &MonitorPath) -> &mut MonitorSettings {
         self.monitors.entry(path.clone()).or_default()
     }
 
-    fn save(&self) -> Result<()> {
-        let mut file = BufWriter::new(File::create(Self::path())?);
+    /// Applies the settings in `reader`. Lines that make no sense are skipped,
+    /// the app has to start even if the file was damaged or edited by hand.
+    /// Returns how many there were.
+    pub fn load_from(&mut self, reader: impl BufRead) -> std::io::Result<usize> {
+        let mut section = String::new();
+        let mut problems = 0;
 
+        for (number, line) in reader.split(b'\n').enumerate() {
+            let line = line?;
+            let line = String::from_utf8_lossy(&line);
+            if line.contains(char::REPLACEMENT_CHARACTER) {
+                problems += 1;
+            }
+            // Some editors put a byte order mark in front of the first line
+            let line = line.trim_start_matches('\u{feff}').trim();
+            if line.is_empty() {
+                continue;
+            }
+
+            if let Some(header) = line.strip_prefix('[') {
+                section = header.strip_suffix(']').unwrap_or_default().to_string();
+                if let Some(minutes) = schedule::parse_section_name(&section) {
+                    self.schedule.push(ScheduleEntry::new(minutes, 50));
+                }
+                if !section.is_empty() {
+                    continue;
+                }
+            }
+
+            let understood = line
+                .split_once('=')
+                .is_some_and(|(key, value)| self.apply(&section, key.trim(), value.trim()));
+            if !understood {
+                warn!("Ignoring line {} of the settings file: \"{line}\"", number + 1);
+                problems += 1;
+            }
+        }
+
+        Ok(problems)
+    }
+
+    /// Returns `false` if the line can't be used
+    fn apply(&mut self, section: &str, key: &str, value: &str) -> bool {
+        match section {
+            "" => false,
+            "General" => match key {
+                "RestoreFromConfig" => set(&mut self.restore_from_config, value),
+                "UsePrioritizedAutostart" => set(&mut self.use_prioritized_autostart, value),
+                "IconScrollEnabled" => set(&mut self.icon_scroll_enabled, value),
+                "IconScrollStepSize" => set_step(&mut self.icon_scroll_step_size, value),
+                "HotkeysEnabled" => set(&mut self.hotkeys_enabled, value),
+                "HotkeyStepSize" => set_step(&mut self.hotkey_step_size, value),
+                "BrightnessIncreaseHotkey" => set(&mut self.brightness_increase_hotkey, value),
+                "BrightnessDecreaseHotkey" => set(&mut self.brightness_decrease_hotkey, value),
+                "TurnOffDisplaysButton" => set(&mut self.sleep_button_enabled, value),
+                "TurnOffDisplaysAction" => set(&mut self.sleep_action, value),
+                "DdcPowerOffValue" => {
+                    let power = value.parse().ok().filter(|v| POWER_OFF_VALUES.contains(v));
+                    power.map(|v| self.ddc_power_off_value = v).is_some()
+                }
+                "LinkedLevels" => set(&mut self.linked_levels, value),
+                "SliderColor" => {
+                    self.slider_color = Rgb::parse(value);
+                    self.slider_color.is_some()
+                }
+                "BackgroundColor" => {
+                    self.background_color = Rgb::parse(value);
+                    self.background_color.is_some()
+                }
+                "ScheduleIndividualDisplays" => set(&mut self.schedule_individual, value),
+                "ScheduleCheckAtStartup" => set(&mut self.schedule_at_startup, value),
+                _ => {
+                    debug!("Ignoring unknown setting {key}={value}");
+                    true
+                }
+            },
+            name if schedule::parse_section_name(name).is_some() => {
+                // The entry was added when its section header was read
+                let (Some(entry), Ok(level)) = (self.schedule.last_mut(), value.parse::<u32>()) else {
+                    return false;
+                };
+                match key {
+                    "Brightness" => entry.brightness = level.min(100),
+                    path => {
+                        entry.monitors.insert(MonitorPath::from(path), level.min(100));
+                    }
+                }
+                true
+            }
+            path if path.starts_with(r"\\?\DISPLAY") => {
+                let settings = self.monitors.entry(MonitorPath::from(path)).or_default();
+                match key {
+                    "SavedBrightness" => set_level(&mut settings.saved_brightness, value),
+                    "CustomName" => set_some(&mut settings.custom_name, value),
+                    "Position" => set_some(&mut settings.position, value),
+                    "SavedContrast" => set_level(&mut settings.saved_contrast, value),
+                    "ShowContrast" => set(&mut settings.show_contrast, value),
+                    "ShowVolume" => set(&mut settings.show_volume, value),
+                    "ShowPowerButton" => set(&mut settings.show_power_button, value),
+                    _ => {
+                        debug!("Ignoring unknown monitor setting {key}={value}");
+                        true
+                    }
+                }
+            }
+            _ => {
+                debug!("Ignoring {key}={value} in unknown section {section}");
+                true
+            }
+        }
+    }
+
+    pub fn write_to(&self, file: &mut impl Write) -> std::io::Result<()> {
         write!(file, "[General]\r\n")?;
         write!(file, "RestoreFromConfig={}\r\n", self.restore_from_config)?;
         write!(file, "UsePrioritizedAutostart={}\r\n", self.use_prioritized_autostart)?;
-        write!(file, "IconScrollEnabled={}\r\n", self.icon_scoll_enabled)?;
+        write!(file, "IconScrollEnabled={}\r\n", self.icon_scroll_enabled)?;
         write!(file, "IconScrollStepSize={}\r\n", self.icon_scroll_step_size)?;
         write!(file, "HotkeysEnabled={}\r\n", self.hotkeys_enabled)?;
         write!(file, "HotkeyStepSize={}\r\n", self.hotkey_step_size)?;
-        write!(file, "BrightnessIncreaseHotkey={}\r\n", self.brightness_increase_hotkey.display(false))?;
-        write!(file, "BrightnessDecreaseHotkey={}\r\n", self.brightness_decrease_hotkey.display(false))?;
-
+        write!(file, "BrightnessIncreaseHotkey={}\r\n", self.brightness_increase_hotkey)?;
+        write!(file, "BrightnessDecreaseHotkey={}\r\n", self.brightness_decrease_hotkey)?;
+        write!(file, "TurnOffDisplaysButton={}\r\n", self.sleep_button_enabled)?;
+        write!(file, "TurnOffDisplaysAction={}\r\n", self.sleep_action.name())?;
+        write!(file, "DdcPowerOffValue={}\r\n", self.ddc_power_off_value)?;
+        write!(file, "LinkedLevels={}\r\n", self.linked_levels)?;
+        if let Some(color) = self.slider_color {
+            write!(file, "SliderColor={}\r\n", color.hex())?;
+        }
+        if let Some(color) = self.background_color {
+            write!(file, "BackgroundColor={}\r\n", color.hex())?;
+        }
+        write!(file, "ScheduleIndividualDisplays={}\r\n", self.schedule_individual)?;
+        write!(file, "ScheduleCheckAtStartup={}\r\n", self.schedule_at_startup)?;
         write!(file, "\r\n")?;
 
         for (path, settings) in &self.monitors {
-            if settings.saved_brightness.is_none() && settings.custom_name.is_none() && settings.position.is_none() {
+            if settings.is_default() {
                 continue;
             }
             write!(file, "[{}]\r\n", path.as_str())?;
@@ -120,197 +303,122 @@ impl Config {
             if let Some(order) = settings.position {
                 write!(file, "Position={}\r\n", order)?;
             }
+            if let Some(contrast) = settings.saved_contrast {
+                write!(file, "SavedContrast={}\r\n", contrast)?;
+            }
+            if settings.show_contrast {
+                write!(file, "ShowContrast=true\r\n")?;
+            }
+            if settings.show_volume {
+                write!(file, "ShowVolume=true\r\n")?;
+            }
+            if settings.show_power_button {
+                write!(file, "ShowPowerButton=true\r\n")?;
+            }
             write!(file, "\r\n")?;
         }
 
-        Ok(())
-    }
-
-    fn load(&mut self) -> Result<()> {
-        let file = BufReader::new(File::open(Self::path())?);
-        let mut section = String::new();
-
-        for (number, line) in file.lines().enumerate() {
-            let line = line?;
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
+        for entry in &self.schedule {
+            write!(file, "[{}]\r\n", schedule::section_name(entry.minutes))?;
+            write!(file, "Brightness={}\r\n", entry.brightness)?;
+            for (path, level) in &entry.monitors {
+                write!(file, "{}={}\r\n", path.as_str(), level)?;
             }
-
-            if line.starts_with('[') {
-                if !line.ends_with(']') {
-                    return Err(format!("Invalid section (Line: {number})").into());
-                }
-                section = line[1..line.len() - 1].to_string();
-                continue;
-            }
-
-            if section.is_empty() {
-                warn!("Line \"{line}\" (#{number}) is not in a section, ignoring it");
-                continue;
-            }
-
-            let (key, value) = line
-                .split_once('=')
-                .ok_or_else(|| format!("Line \"{line}\" (#{number}) is not a key value pair"))?;
-            
-            match section.as_str() {
-                "General" => match key {
-                    "RestoreFromConfig" => self.restore_from_config = value.parse()?,
-                    "UsePrioritizedAutostart" => self.use_prioritized_autostart = value.parse()?,
-                    "IconScrollEnabled" => self.icon_scoll_enabled = value.parse()?,
-                    "IconScrollStepSize" => self.icon_scroll_step_size = value.parse()?,
-                    "HotkeysEnabled" => self.hotkeys_enabled = value.parse()?,
-                    "HotkeyStepSize" => self.hotkey_step_size = value.parse()?,
-                    "BrightnessIncreaseHotkey" => self.brightness_increase_hotkey = value.parse()?,
-                    "BrightnessDecreaseHotkey" => self.brightness_decrease_hotkey = value.parse()?,
-                    _ => debug!("Ignoring unknown key in section {}: {}={}", section, key, value)
-                },
-                path if path.starts_with("\\\\?\\DISPLAY") => {
-                    let path = MonitorPath::from(path);
-                    let settings = self.monitors.entry(path).or_default();
-                    match key {
-                        "SavedBrightness" => {
-                            settings.saved_brightness = Some(value.parse()?);
-                        }
-                        "CustomName" => {
-                            settings.custom_name = Some(value.to_string());
-                        }
-                        "Position" => {
-                            settings.position = Some(value.parse()?);
-                        }
-                        _ => debug!("Ignoring unknown key in section {}: {}={}", section, key, value)
-                    }
-                }
-                "" => debug!("Ignoring key without section: {}={}", key, value),
-                _ => debug!("Ignoring key in unknown section {}: {}={}", section, key, value)
-            }
+            write!(file, "\r\n")?;
         }
 
         Ok(())
     }
 }
 
-pub mod autostart {
-    use std::path::PathBuf;
-    use std::sync::LazyLock;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    use log::warn;
-    use registry::AutoStartRegKey;
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::System::Registry::{KEY_READ, KEY_SET_VALUE};
+    const MONITOR: &str = r"\\?\DISPLAY#GSM5B7F#5&2ca2b2f5&0&UID4353#{e6f07b5f-b86f-11d2-b1af-0080c04f81c9}";
 
-    static EXE_PATH: LazyLock<PathBuf> = LazyLock::new(|| {
-        std::env::current_exe()
-            .and_then(dunce::canonicalize)
-            .expect("Failed to get exe path")
-    });
-
-    // Programs seems to start in alphabetical order. So we prefix the name with an underscore.
-    const PROGRAM_KEY: PCWSTR = w!("_RustyTwinkleTray");
-
-    pub fn is_enabled(user: bool) -> bool {
-        AutoStartRegKey::new(user, KEY_READ)
-            .and_then(|reg| reg.read_path(PROGRAM_KEY))
-            .map_err(|e| warn!("Failed to read registry: {e}"))
-            .ok()
-            .flatten()
-            .map(|path| EXE_PATH.eq(&path))
-            .unwrap_or(false)
+    fn load(text: &str) -> (Config, usize) {
+        let mut config = Config::default();
+        let problems = config.load_from(text.as_bytes()).unwrap();
+        (config, problems)
     }
 
-    pub fn set_enabled(user: bool, enabled: bool) -> crate::Result<()> {
-        let reg = AutoStartRegKey::new(user, KEY_READ | KEY_SET_VALUE)?;
-        match enabled {
-            true => reg.write_path(PROGRAM_KEY, &EXE_PATH)?,
-            false => reg.delete(PROGRAM_KEY)?
-        }
-        Ok(())
+    fn saved(config: &Config) -> String {
+        let mut file = Vec::new();
+        config.write_to(&mut file).unwrap();
+        String::from_utf8(file).unwrap()
     }
 
-    mod registry {
-        use std::ffi::OsString;
-        use std::mem::zeroed;
-        use std::os::windows::ffi::{OsStrExt, OsStringExt};
-        use std::path::{Path, PathBuf};
-        use std::slice;
+    #[test]
+    fn everything_survives() {
+        let mut config = Config::default();
+        let path = MonitorPath::from(MONITOR);
+        config.restore_from_config = false;
+        config.icon_scroll_enabled = true;
+        config.icon_scroll_step_size = 2.5;
+        config.hotkeys_enabled = true;
+        config.brightness_increase_hotkey = "Ctrl + Win + 0x26".parse().unwrap();
+        config.sleep_action = SleepAction::Both;
+        config.ddc_power_off_value = 6;
+        config.linked_levels = true;
+        config.slider_color = Some(Rgb::new(188, 166, 238));
+        config.background_color = Some(Rgb::new(16, 29, 56));
+        config.schedule_individual = true;
+        config.schedule_at_startup = false;
+        let mut evening = ScheduleEntry::new(19 * 60 + 5, 30);
+        evening.monitors.insert(path.clone(), 12);
+        config.schedule = vec![ScheduleEntry::new(420, 80), evening, ScheduleEntry::new(420, 70)];
+        let settings = config.monitor(&path);
+        settings.custom_name = Some("Left = main".into());
+        settings.saved_brightness = Some(44);
+        settings.position = Some(1);
+        settings.show_volume = true;
 
-        use log::warn;
-        use windows::core::{w, HRESULT, PCWSTR};
-        use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA};
-        use windows::Win32::System::Registry::{
-            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-            REG_EXPAND_SZ, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE
-        };
+        let (back, problems) = load(&saved(&config));
+        assert_eq!(problems, 0);
+        assert_eq!(saved(&back), saved(&config));
+        assert_eq!(back.schedule, config.schedule);
+        assert_eq!(back.brightness_increase_hotkey, config.brightness_increase_hotkey);
+        assert_eq!(back.monitors[&path].custom_name.as_deref(), Some("Left = main"));
+    }
 
-        use crate::Result;
+    #[test]
+    fn defaults_survive() {
+        let (back, problems) = load(&saved(&Config::default()));
+        assert_eq!(problems, 0);
+        assert_eq!((back.slider_color, back.background_color, back.schedule.len()), (None, None, 0));
+    }
 
-        pub struct AutoStartRegKey {
-            handle: HKEY
-        }
+    #[test]
+    fn byte_order_mark_is_not_part_of_the_first_section() {
+        let (config, problems) = load("\u{feff}[General]\r\nLinkedLevels=true\r\n");
+        assert!(config.linked_levels);
+        assert_eq!(problems, 0);
+    }
 
-        impl AutoStartRegKey {
-            pub fn new(user: bool, permissions: REG_SAM_FLAGS) -> Result<Self> {
-                let handle = unsafe {
-                    let mut handle = zeroed();
-                    RegOpenKeyExW(
-                        match user {
-                            true => HKEY_CURRENT_USER,
-                            false => HKEY_LOCAL_MACHINE
-                        },
-                        w!(r#"Software\Microsoft\Windows\CurrentVersion\Run"#),
-                        0,
-                        permissions,
-                        &mut handle
-                    )?;
-                    handle
-                };
-                Ok(Self { handle })
-            }
+    #[test]
+    fn bad_lines_are_skipped_and_the_rest_is_used() {
+        let text = format!(
+            "stray\n[General]\nLinkedLevels=yes\nno equals sign\nHotkeyStepSize=NaN\nIconScrollStepSize=0\n\
+             BrightnessIncreaseHotkey=Hyper + 0x70\nSliderColor=red\nHotkeysEnabled = true\n\
+             [broken\nHotkeysEnabled=false\n[{MONITOR}]\nSavedBrightness=900\nSavedContrast=abc\n[Schedule 07:00]\nBrightness=x\n"
+        );
+        let (config, problems) = load(&text);
+        assert!(config.hotkeys_enabled);
+        assert_eq!((config.hotkey_step_size, config.icon_scroll_step_size), (10.0, 5.0));
+        assert_eq!(config.brightness_increase_hotkey, Config::default().brightness_increase_hotkey);
+        assert_eq!(config.monitors[&MonitorPath::from(MONITOR)].saved_brightness, Some(100));
+        assert_eq!(config.schedule.len(), 1);
+        assert_eq!(problems, 11);
+    }
 
-            pub fn read_path(&self, key: PCWSTR) -> Result<Option<PathBuf>> {
-                let mut buffer = vec![0u16; 256];
-                loop {
-                    let mut size = buffer.len() as u32 * 2;
-                    let mut ty = REG_VALUE_TYPE::default();
-                    match unsafe { RegQueryValueExW(self.handle, key, None, Some(&mut ty), Some(buffer.as_mut_ptr() as _), Some(&mut size)) } {
-                        Ok(()) => {
-                            if !matches!(ty, REG_SZ | REG_EXPAND_SZ) {
-                                return Err("Invalid registry item type".into());
-                            }
-                            let end = buffer.iter().take_while(|i| **i != 0).count();
-                            return Ok(Some(PathBuf::from(OsString::from_wide(&buffer[..end]))));
-                        }
-                        Err(e) if e.code() == HRESULT::from_win32(ERROR_MORE_DATA.0) => buffer.resize(size as usize / 2, 0),
-                        Err(e) if e.code() == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) => return Ok(None),
-                        Err(e) => return Err(e.into())
-                    }
-                }
-            }
-
-            pub fn delete(&self, key: PCWSTR) -> Result<()> {
-                unsafe { RegDeleteValueW(self.handle, key)? };
-                Ok(())
-            }
-
-            pub fn write_path(&self, key: PCWSTR, path: &Path) -> Result<()> {
-                let path = path
-                    .as_os_str()
-                    .encode_wide()
-                    .chain(Some(0))
-                    .collect::<Vec<_>>();
-                let path = unsafe { slice::from_raw_parts(path.as_ptr() as _, path.len() * 2) };
-                unsafe { RegSetValueExW(self.handle, key, 0, REG_SZ, Some(path))? };
-                Ok(())
-            }
-        }
-
-        impl Drop for AutoStartRegKey {
-            fn drop(&mut self) {
-                unsafe {
-                    RegCloseKey(self.handle).unwrap_or_else(|e| warn!("Failed to close registry key: {e}"));
-                }
-            }
-        }
+    #[test]
+    fn text_in_another_encoding_does_not_stop_loading() {
+        let mut config = Config::default();
+        let problems = config
+            .load_from(&b"[General]\nSliderColor=\xE9\nLinkedLevels=true\n"[..])
+            .unwrap();
+        assert!(config.linked_levels);
+        assert!(problems > 0);
     }
 }

@@ -10,16 +10,24 @@ impl<K: PartialEq, V: SortKeyExtract> OrderedMap<K, V> {
         Self { items: Vec::new() }
     }
 
-    pub fn clear(&mut self) {
-        self.items.clear()
-    }
-
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         let prev = self.remove(&key);
         self.items.push((key, value));
-        self.items
-            .sort_by(|(_, a), (_, b)| a.sort_key().cmp(&b.sort_key()));
+        self.sort();
         prev
+    }
+
+    fn sort(&mut self) {
+        self.items
+            .sort_by_key(|(_, a)| a.sort_key());
+    }
+
+    /// Mutates every value and restores the sort order afterwards.
+    pub fn update_all<F: FnMut(&K, &mut V)>(&mut self, mut f: F) {
+        for (key, value) in &mut self.items {
+            f(key, value);
+        }
+        self.sort();
     }
 
     pub fn get(&self, key: &K) -> Option<&V> {
@@ -32,6 +40,10 @@ impl<K: PartialEq, V: SortKeyExtract> OrderedMap<K, V> {
         } else {
             None
         }
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
+        self.items.iter().map(|(k, _)| k)
     }
 
     pub fn values(&self) -> impl Iterator<Item = &V> {

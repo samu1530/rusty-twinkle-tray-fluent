@@ -17,6 +17,7 @@ features = [
     "UI_Xaml_Media",
     "UI_Xaml_Input",
     "UI_Xaml_Interop",
+    "UI_Xaml_Markup",
     "Win32_System_WinRT_Xaml",
     "Win32_Foundation",
     "Foundation_Collections"
@@ -43,7 +44,12 @@ constructors = [
     "AcrylicBrush",
     "Flyout",
     "FlyoutShowOptions",
-    "AppBarButton"
+    "AppBarButton",
+    "Button",
+    "ComboBox",
+    "ComboBoxItem",
+    "ContentControl",
+    "ListView"
 ]
 
 [white_list]
@@ -53,8 +59,9 @@ IDesktopWindowXamlSourceNative = ["AttachToWindow", "WindowHandle"]
 Window = ["Current", "IWindowStatics"]
 
 
-UIElement = ["Dispatcher"]
+UIElement = ["Dispatcher", "SetVisibility", "SetAllowDrop"]
 UIElementCollection = ["First", "Append", "Clear"]
+ItemCollection = ["First", "Append", "Clear", "GetAt", "Size", "RemoveAt", "InsertAt"]
 ColumnDefinitionCollection = ["First", "Append", "Clear"]
 RowDefinitionCollection = ["First", "Append", "Clear"]
 ColorPaletteResources = ["First"]
@@ -98,3 +105,21 @@ FlyoutBase = true
 SetterBaseCollection = true
 Setter = true
 FlyoutShowOptions = true
+XamlReader = ["Load", "IXamlReaderStatics"]
+FrameworkElement = true
+Border = true
+Button = true
+ButtonBase = true
+ContentControl = true
+ComboBox = true
+ComboBoxItem = true
+Selector = true
+SelectionChangedEventHandler = true
+ItemsControl = true
+ListView = true
+ListViewBase = true
+DragItemsCompletedEventArgs = true
+ScrollViewer = true
+FontFamily = true
+
+ToolTipService = ["SetToolTip", "IToolTipServiceStatics"]

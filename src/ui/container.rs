@@ -1,8 +1,8 @@
 use windows::core::TryIntoParam;
 use windows::Foundation::Size;
-use windows_ext::UI::Xaml::Controls::{ColumnDefinition, Orientation, RowDefinition};
+use windows_ext::UI::Xaml::Controls::{ColumnDefinition, Orientation};
 use windows_ext::UI::Xaml::Media::Brush;
-use windows_ext::UI::Xaml::{CornerRadius, FrameworkElement, GridUnitType, UIElement};
+use windows_ext::UI::Xaml::{FrameworkElement, GridUnitType, UIElement};
 
 use crate::ui::{ElementTheme, NewType, Padding};
 use crate::utils::error::Result;
@@ -28,21 +28,6 @@ impl StackPanel {
 
     pub fn with_padding<P: Into<Padding>>(self, padding: P) -> Result<Self> {
         self.0.SetPadding(padding.into().into())?;
-        Ok(self)
-    }
-
-    pub fn with_border_thickness<P: Into<Padding>>(self, thickness: P) -> Result<Self> {
-        self.0.SetBorderThickness(thickness.into().into())?;
-        Ok(self)
-    }
-
-    pub fn with_corner_radius(self, radius: f64) -> Result<Self> {
-        self.0.SetCornerRadius(CornerRadius {
-            TopLeft: radius,
-            TopRight: radius,
-            BottomRight: radius,
-            BottomLeft: radius
-        })?;
         Ok(self)
     }
 
@@ -74,35 +59,6 @@ impl StackPanel {
     pub fn set_theme(&self, theme: ElementTheme) -> Result<()> {
         self.0.SetRequestedTheme(theme)?;
         Ok(())
-    }
-
-    pub fn theme(&self) -> Result<ElementTheme> {
-        Ok(self.0.ActualTheme()?)
-    }
-
-    pub fn with_background<B: TryIntoParam<Brush>>(self, brush: B) -> Result<Self> {
-        self.0.SetBackground(brush)?;
-        Ok(self)
-    }
-
-    pub fn with_border_brush<B: TryIntoParam<Brush>>(self, brush: B) -> Result<Self> {
-        self.0.SetBorderBrush(brush)?;
-        Ok(self)
-    }
-
-    //pub fn with_children<T: TryIntoParam<UIElement>, I: IntoIterator<Item=T>>(mut self, children: I) -> Result<Self> {
-    //    for child in children {
-    //        self.add_child(child)?;
-    //    }
-    //    Ok(self)
-    //}
-
-    pub fn get_actual_height(&self) -> Result<f64> {
-        Ok(self.0.ActualHeight()?)
-    }
-
-    pub fn get_actual_width(&self) -> Result<f64> {
-        Ok(self.0.ActualWidth()?)
     }
 
     pub fn measure(&self) -> Result<Size> {
@@ -158,26 +114,8 @@ impl Grid {
         Ok(self)
     }
 
-    pub fn with_row_heights<I: IntoIterator<Item = GridSize>>(self, sizes: I) -> Result<Self> {
-        let definitions = self.0.RowDefinitions()?;
-        definitions.Clear()?;
-        for size in sizes {
-            definitions.Append(&{
-                let def = RowDefinition::new()?;
-                def.SetHeight(size.into())?;
-                def
-            })?;
-        }
-        Ok(self)
-    }
-
     pub fn with_column_spacing(self, spacing: f64) -> Result<Self> {
         self.0.SetColumnSpacing(spacing)?;
-        Ok(self)
-    }
-
-    pub fn with_padding<P: Into<Padding>>(self, padding: P) -> Result<Self> {
-        self.0.SetPadding(padding.into().into())?;
         Ok(self)
     }
 
@@ -191,22 +129,5 @@ impl Grid {
     pub fn with_background<B: TryIntoParam<Brush>>(self, brush: B) -> Result<Self> {
         self.0.SetBackground(brush)?;
         Ok(self)
-    }
-
-    pub fn with_theme(self, theme: ElementTheme) -> Result<Self> {
-        self.0.SetRequestedTheme(theme)?;
-        Ok(self)
-    }
-
-    pub fn set_theme(&self, theme: ElementTheme) -> Result<()> {
-        self.0.SetRequestedTheme(theme)?;
-        Ok(())
-    }
-
-    pub fn get_actual_height(&self) -> Result<f64> {
-        Ok(self.0.ActualHeight()?)
-    }
-    pub fn get_actual_width(&self) -> Result<f64> {
-        Ok(self.0.ActualWidth()?)
     }
 }

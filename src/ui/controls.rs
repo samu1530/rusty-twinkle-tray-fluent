@@ -1,12 +1,14 @@
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use windows::core::{ComInterface, TryIntoParam, HSTRING};
 use windows::Foundation::{EventHandler, IReference, Point, PropertyValue};
 use windows::Win32::UI::WindowsAndMessaging::WHEEL_DELTA;
 use windows_ext::UI::Xaml::Controls::Primitives::{FlyoutShowOptions, RangeBaseValueChangedEventArgs, RangeBaseValueChangedEventHandler};
-use windows_ext::UI::Xaml::Controls::{FlyoutPresenter, IconElement};
+use windows_ext::UI::Xaml::Controls::FlyoutPresenter;
 use windows_ext::UI::Xaml::Input::PointerEventHandler;
 use windows_ext::UI::Xaml::{DependencyObject, RoutedEventHandler, TextWrapping, UIElement};
 
-use super::{FontWeight, Padding, TextAlignment, VerticalAlignment};
+use super::VerticalAlignment;
 use crate::ui::style::Style;
 use crate::ui::NewType;
 use crate::utils::error::{TracedResultEx, WinOptionExt};
@@ -31,20 +33,26 @@ impl Slider {
     }
 
     pub fn with_mouse_scrollable(self) -> Result<Self> {
+        // Precision touchpads report fractions of a wheel step, which add up here
+        let remainder = AtomicI32::new(0);
         self.0
             .PointerWheelChanged(&PointerEventHandler::new(move |sender, args| {
                 let args = args.some()?;
                 args.SetHandled(true)?;
-                let delta = args
-                    .GetCurrentPoint(None)?
-                    .Properties()?
-                    .MouseWheelDelta()?
-                    / WHEEL_DELTA as i32;
+                let total = remainder.load(Ordering::Relaxed)
+                    + args
+                        .GetCurrentPoint(None)?
+                        .Properties()?
+                        .MouseWheelDelta()?;
+                remainder.store(total % WHEEL_DELTA as i32, Ordering::Relaxed);
+                let steps = total / WHEEL_DELTA as i32;
 
-                let slider = sender.some()?.cast::<Self>()?;
-                slider
-                    .set_value(slider.get_value().to_win_result()? + delta as f64)
-                    .to_win_result()?;
+                if steps != 0 {
+                    let slider = sender.some()?.cast::<Self>()?;
+                    slider
+                        .set_value(slider.get_value().to_win_result()? + steps as f64)
+                        .to_win_result()?;
+                }
                 Ok(())
             }))?;
         Ok(self)
@@ -89,89 +97,8 @@ impl TextBlock {
         Ok(self)
     }
 
-    pub fn with_text_alignment(self, alignment: TextAlignment) -> Result<Self> {
-        self.0.SetTextAlignment(alignment)?;
-        Ok(self)
-    }
-
-    pub fn with_padding<P: Into<Padding>>(self, padding: P) -> Result<Self> {
-        self.0.SetPadding(padding.into().into())?;
-        Ok(self)
-    }
-
     pub fn with_font_size(self, size: f64) -> Result<Self> {
         self.0.SetFontSize(size)?;
-        Ok(self)
-    }
-
-    pub fn with_font_weight<W: Into<FontWeight>>(self, weight: W) -> Result<Self> {
-        self.0.SetFontWeight(weight.into().into())?;
-        Ok(self)
-    }
-
-    pub fn set_text<T: Into<HSTRING>>(&self, text: T) -> Result<()> {
-        Ok(self.0.SetText(&text.into())?)
-    }
-}
-
-new_type!(FontIcon, windows_ext::UI::Xaml::Controls::FontIcon);
-impl windows::core::CanTryInto<IconElement> for FontIcon {
-    const CAN_INTO: bool = <windows_ext::UI::Xaml::Controls::FontIcon as windows::core::CanTryInto<IconElement>>::CAN_INTO;
-}
-
-impl FontIcon {
-    pub fn new(icon: char) -> Result<Self> {
-        let mut buffer = [0u16; 2];
-        let font_icon = <Self as NewType>::Inner::new()?;
-        font_icon.SetGlyph(&HSTRING::from_wide(icon.encode_utf16(&mut buffer))?)?;
-        Ok(Self(font_icon))
-    }
-
-    //pub fn with_font_size(self, size: f64) -> Result<Self> {
-    //    self.0.SetFontSize(size)?;
-    //    Ok(self)
-    //}
-
-    pub fn with_font_weight<W: Into<FontWeight>>(self, weight: W) -> Result<Self> {
-        self.0.SetFontWeight(weight.into().into())?;
-        Ok(self)
-    }
-
-    pub fn with_vertical_alignment(self, alignment: VerticalAlignment) -> Result<Self> {
-        self.0.SetVerticalAlignment(alignment)?;
-        Ok(self)
-    }
-}
-
-new_type!(AppBarButton, windows_ext::UI::Xaml::Controls::AppBarButton);
-
-impl AppBarButton {
-    pub fn new() -> Result<Self> {
-        let button = <Self as NewType>::Inner::new()?;
-        Ok(Self(button))
-    }
-
-    pub fn with_label<T: Into<HSTRING>>(self, text: T) -> Result<Self> {
-        self.0.SetLabel(&text.into())?;
-        Ok(self)
-    }
-
-    pub fn with_icon<T: TryIntoParam<IconElement>>(self, icon: T) -> Result<Self> {
-        self.0.SetIcon(icon)?;
-        Ok(self)
-    }
-
-    pub fn with_enabled(self, enabled: bool) -> Result<Self> {
-        self.0.SetIsEnabled(enabled)?;
-        Ok(self)
-    }
-
-    pub fn with_click_handler<F>(self, mut handler: F) -> Result<Self>
-    where
-        F: FnMut(/*Option<&::windows_core::IInspectable>,  &RoutedEventArgs*/) -> Result<()> + Send + 'static
-    {
-        self.0
-            .Click(&RoutedEventHandler::new(move |_sender, _args| handler().to_win_result()))?;
         Ok(self)
     }
 }
@@ -189,11 +116,6 @@ impl ToggleSwitch {
         Ok(self)
     }
 
-    pub fn with_enabled(self, enabled: bool) -> Result<Self> {
-        self.0.SetIsEnabled(enabled)?;
-        Ok(self)
-    }
-
     pub fn with_toggled_handler<F>(self, mut handler: F) -> Result<Self>
     where
         F: FnMut(&Self) -> Result<()> + Send + 'static
@@ -202,11 +124,6 @@ impl ToggleSwitch {
             let state = sender.some()?.cast::<Self>()?;
             handler(&state).to_win_result()
         }))?;
-        Ok(self)
-    }
-
-    pub fn with_width(self, width: f64) -> Result<Self> {
-        self.0.SetWidth(width)?;
         Ok(self)
     }
 
@@ -231,7 +148,7 @@ impl Flyout {
         let flyout = <Self as NewType>::Inner::new()?;
         flyout.SetContent(content)?;
         flyout.SetShouldConstrainToRootBounds(false)?;
-        flyout.SetAreOpenCloseAnimationsEnabled(true)?;
+        flyout.SetAreOpenCloseAnimationsEnabled(false)?;
         Ok(Self(flyout))
     }
 

@@ -1,17 +1,23 @@
 # Rusty Twinkle Tray
 
+This is a fork of [sidit77/rusty-twinkle-tray](https://github.com/sidit77/rusty-twinkle-tray) with a Windows 11 style interface and more of the features of the original [Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray).
+
 A small utility for quickly adjusting the brightness of external monitors using the DDC/CI protocol.
 
 Rusty Twinkle Tray is a work-in-progress rewrite of Twinkle Tray in Rust. A central goal of this rewrite is to start much faster so that monitor brightness can be adjusted as soon as possible after logging in.
-
-## Screenshot
-![image](https://github.com/user-attachments/assets/7f4c05d9-865d-4cdf-ae66-8f649b262912)
 
 ## Features
 - Can automatically restore the last set brightness after¹:
   - Changing display settings
   - Waking up from sleep
-- Small (~900kb) standalone executable
+- Contrast and volume sliders and a per-monitor power button (enable them under Settings > Monitor Features)
+- Link levels to move all monitors with one slider
+- Time of day adjustments, for all monitors or each one separately
+- Custom slider and flyout background colors
+- A "Turn off displays" button, through Windows, DDC/CI or both
+- Reorder and rename monitors
+- Windows 11 style flyout and settings
+- Small (~1.2mb) standalone executable
 - Built using native OS controls instead of electron
 - As inactive as possible when not in use
 - Minimal dependencies
@@ -19,7 +25,7 @@ Rusty Twinkle Tray is a work-in-progress rewrite of Twinkle Tray in Rust. A cent
 ¹*Many monitors tend to "forget" settings set over DDC/CI after temporarily losing power*
 
 ## Precompiled Binaries
-| [**DOWNLOAD**](https://github.com/sidit77/rusty-twinkle-tray/releases/latest) |
+| [**DOWNLOAD**](../../releases/latest) |
 |-----------------------------------------------------------------------------------------------------------------|
 
 ## Building
@@ -43,13 +49,13 @@ Unfortunately, the Microsoft-provided [`windows-rs` crate](https://microsoft.git
 - [x] Settings window
   - [x] Toggle autostart
   - [x] Toggle brightness restore
-  - [ ] Rename monitors
-  - [ ] Reorder monitors
+  - [x] Rename monitors
+  - [x] Reorder monitors
   - [ ] Change various delays/timeouts
 - [x] Hotkeys
   - [ ] Allow for the customization of hotkeys
   - [ ] Refresh the monitor brightness when the hotkey is pressed
-- [ ] Fluent design for Windows 11+
+- [x] Fluent design for Windows 11+
 - [x] Respect Dark/Light system setting
 - [x] Attempt to restore brightness after waking up from sleep
 - [ ] Support integrated laptop screens connected over I2C

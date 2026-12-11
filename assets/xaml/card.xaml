@@ -1,0 +1,23 @@
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="SurfaceFill" Color="#B3FFFFFF"/>
+                    <SolidColorBrush x:Key="SurfaceStroke" Color="#0F000000"/>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Default">
+                    <SolidColorBrush x:Key="SurfaceFill" Color="#0DFFFFFF"/>
+                    <SolidColorBrush x:Key="SurfaceStroke" Color="#19000000"/>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="SurfaceFill" Color="Transparent"/>
+                    <SolidColorBrush x:Key="SurfaceStroke" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Grid.Resources>
+    <Border x:Name="Surface" Background="{ThemeResource SurfaceFill}" BorderBrush="{ThemeResource SurfaceStroke}"
+            BorderThickness="1" CornerRadius="4" Padding="16,12"/>
+</Grid>

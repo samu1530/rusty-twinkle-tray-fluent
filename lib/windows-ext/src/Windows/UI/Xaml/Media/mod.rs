@@ -5340,7 +5340,39 @@ unsafe impl ::core::marker::Sync for EllipseGeometry {}
     ::core::clone::Clone
 )]
 pub struct FontFamily(::windows_core::IUnknown);
-impl FontFamily {}
+impl FontFamily {
+    pub fn Source(&self) -> ::windows_core::Result<::windows_core::HSTRING> {
+        let this = self;
+        unsafe {
+            let mut result__ = ::std::mem::zeroed();
+            (::windows_core::Interface::vtable(this)
+                .Source)(::windows_core::Interface::as_raw(this), &mut result__)
+                .from_abi(result__)
+        }
+    }
+    pub fn XamlAutoFontFamily() -> ::windows_core::Result<FontFamily> {
+        Self::IFontFamilyStatics2(|this| unsafe {
+            let mut result__ = ::std::mem::zeroed();
+            (::windows_core::Interface::vtable(this)
+                .XamlAutoFontFamily)(
+                    ::windows_core::Interface::as_raw(this),
+                    &mut result__,
+                )
+                .from_abi(result__)
+        })
+    }
+    #[doc(hidden)]
+    pub fn IFontFamilyStatics2<
+        R,
+        F: FnOnce(&IFontFamilyStatics2) -> ::windows_core::Result<R>,
+    >(callback: F) -> ::windows_core::Result<R> {
+        static SHARED: ::windows_core::imp::FactoryCache<
+            FontFamily,
+            IFontFamilyStatics2,
+        > = ::windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
 impl ::windows_core::RuntimeType for FontFamily {
     const SIGNATURE: ::windows_core::imp::ConstBuffer = ::windows_core::imp::ConstBuffer::from_slice(
         b"rc(Windows.UI.Xaml.Media.FontFamily;{92467e64-d66a-4cf4-9322-3d23b3c0c361})",

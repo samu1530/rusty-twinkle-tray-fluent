@@ -5,8 +5,9 @@ use log::{warn};
 use windows::core::{GUID};
 use windows::Win32::Foundation::{BOOL, FALSE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
-use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, EnumWindows, GetClassNameA, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK, MSLLHOOKSTRUCT, WHEEL_DELTA, WH_MOUSE_LL, WM_MOUSEWHEEL};
+use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, EnumWindows, GetClassNameA, GetWindowThreadProcessId, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK, MSLLHOOKSTRUCT, WHEEL_DELTA, WH_MOUSE_LL, WM_MOUSEWHEEL};
 use crate::Result;
 
 struct CallbackContext {
@@ -40,7 +41,7 @@ impl CallbackContext {
     }
 }
 
-thread_local! { static CONTEXT: Cell<Option<CallbackContext>> = Cell::new(None) }
+thread_local! { static CONTEXT: Cell<Option<CallbackContext>> = const { Cell::new(None) } }
 
 pub struct TrayIconScrollCallback {
     hook: HHOOK,
@@ -79,16 +80,14 @@ impl TrayIconScrollCallback {
 }
 
 unsafe extern "system" fn low_level_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let event_data = (lparam.0 as *const MSLLHOOKSTRUCT).read();
-    if code == HC_ACTION as i32 {
-        match wparam.0 as u32 {
-            WM_MOUSEWHEEL => if let Some(mut context) = CONTEXT.take() {
-                if in_rect(context.cached_tray_rect(), event_data.pt.x, event_data.pt.y) {
-                    (context.callback)(parse_wheel_delta(&event_data));
-                }
-                CONTEXT.set(Some(context));
+    // The data is only valid for HC_ACTION
+    if code == HC_ACTION as i32 && wparam.0 as u32 == WM_MOUSEWHEEL {
+        let event_data = (lparam.0 as *const MSLLHOOKSTRUCT).read();
+        if let Some(mut context) = CONTEXT.take() {
+            if in_rect(context.cached_tray_rect(), event_data.pt.x, event_data.pt.y) {
+                (context.callback)(parse_wheel_delta(&event_data));
             }
-            _ => {}
+            CONTEXT.set(Some(context));
         }
     }
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
@@ -109,7 +108,10 @@ fn find_tray_icon_identifier() -> Result<NOTIFYICONIDENTIFIER> {
         const TARGET_CLASS: &[u8] = b"tray_icon_window";
         let mut buf = [0u8; 32];
         let len = GetClassNameA(hwnd, &mut buf) as usize;
-        if len != 0 && &buf[..len] == TARGET_CLASS {
+        // Other programs use the same tray library, so also check the owner
+        let mut process = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut process));
+        if len != 0 && &buf[..len] == TARGET_CLASS && process == GetCurrentProcessId() {
             let param = lparam.0 as *mut Option<HWND>;
             param.write(Some(hwnd));
             FALSE

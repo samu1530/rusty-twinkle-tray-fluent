@@ -1,8 +1,7 @@
-use std::cell::Cell;
 use std::error::Error;
 use std::fmt::Display;
 use std::future::{poll_fn, Future};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
 pub trait Reducible {
@@ -10,35 +9,42 @@ pub trait Reducible {
 }
 
 pub fn channel<T: Reducible>() -> (ReducingSender<T>, ReducingReceiver<T>) {
-    let shared = Rc::new(Shared {
-        value: Cell::new(None),
-        closed: Cell::new(false),
-        waiter: Cell::new(None)
-    });
+    let shared = Arc::new(Mutex::new(Shared {
+        value: None,
+        closed: false,
+        waiter: None
+    }));
 
     (ReducingSender(shared.clone()), ReducingReceiver(shared))
 }
 
 struct Shared<T> {
-    value: Cell<Option<T>>,
-    closed: Cell<bool>,
-    waiter: Cell<Option<Waker>>
+    value: Option<T>,
+    closed: bool,
+    waiter: Option<Waker>
 }
 
-pub struct ReducingSender<T>(Rc<Shared<T>>);
+fn lock<T>(shared: &Mutex<Shared<T>>) -> MutexGuard<'_, Shared<T>> {
+    shared.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+pub struct ReducingSender<T>(Arc<Mutex<Shared<T>>>);
 
 impl<T: Reducible> ReducingSender<T> {
     pub fn try_send(&self, value: T) -> Result<(), TrySendError> {
-        if self.0.closed.get() {
-            return Err(TrySendError::Closed);
-        }
+        let waiter = {
+            let mut shared = lock(&self.0);
+            if shared.closed {
+                return Err(TrySendError::Closed);
+            }
+            shared.value = Some(match shared.value.take() {
+                None => value,
+                Some(current) => current.reduce(value)
+            });
+            shared.waiter.take()
+        };
 
-        self.0.value.set(match self.0.value.take() {
-            None => Some(value),
-            Some(current) => Some(current.reduce(value))
-        });
-
-        if let Some(waker) = self.0.waiter.take() {
+        if let Some(waker) = waiter {
             waker.wake();
         }
 
@@ -48,33 +54,45 @@ impl<T: Reducible> ReducingSender<T> {
 
 impl<T> Drop for ReducingSender<T> {
     fn drop(&mut self) {
-        self.0.closed.set(true);
-        if let Some(waker) = self.0.waiter.take() {
+        let waiter = {
+            let mut shared = lock(&self.0);
+            shared.closed = true;
+            shared.waiter.take()
+        };
+        if let Some(waker) = waiter {
             waker.wake();
         }
     }
 }
 
-pub struct ReducingReceiver<T>(Rc<Shared<T>>);
+pub struct ReducingReceiver<T>(Arc<Mutex<Shared<T>>>);
+
+fn take<T>(shared: &mut Shared<T>) -> Result<T, TryRecvError> {
+    match shared.value.take() {
+        None => match shared.closed {
+            true => Err(TryRecvError::Closed),
+            false => Err(TryRecvError::Empty)
+        },
+        Some(v) => Ok(v)
+    }
+}
 
 impl<T> ReducingReceiver<T> {
     pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
-        match self.0.value.take() {
-            None => match self.0.closed.get() {
-                true => Err(TryRecvError::Closed),
-                false => Err(TryRecvError::Empty)
-            },
-            Some(v) => Ok(v)
-        }
+        take(&mut lock(&self.0))
     }
 
     pub fn recv(&mut self) -> impl Future<Output = Option<T>> + '_ {
-        poll_fn(move |cx| match self.try_recv() {
-            Ok(v) => Poll::Ready(Some(v)),
-            Err(TryRecvError::Closed) => Poll::Ready(None),
-            Err(TryRecvError::Empty) => {
-                self.0.waiter.replace(Some(cx.waker().clone()));
-                Poll::Pending
+        poll_fn(move |cx| {
+            // Checking and registering under one lock, so no wake up gets lost
+            let mut shared = lock(&self.0);
+            match take(&mut shared) {
+                Ok(v) => Poll::Ready(Some(v)),
+                Err(TryRecvError::Closed) => Poll::Ready(None),
+                Err(TryRecvError::Empty) => {
+                    shared.waiter = Some(cx.waker().clone());
+                    Poll::Pending
+                }
             }
         })
     }
@@ -82,7 +100,7 @@ impl<T> ReducingReceiver<T> {
 
 impl<T> Drop for ReducingReceiver<T> {
     fn drop(&mut self) {
-        self.0.closed.set(true);
+        lock(&self.0).closed = true;
     }
 }
 
