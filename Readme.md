@@ -44,8 +44,8 @@ This program uses the default [UWP Controls](https://learn.microsoft.com/en-us/u
 Unfortunately, the Microsoft-provided [`windows-rs` crate](https://microsoft.github.io/windows-docs-rs/doc/windows/) does not include bindings for the `Window.UI.Xaml` namespace. To nevertheless use it with Rust, this project directly uses [`windows-bindgen`](https://crates.io/crates/windows-bindgen) to manually generate the missing bindings (`libs/windows-ext`). However, the generated bindings are quite large (~1.5m LOC; ~1m of that in a single file). To keep the IDE happy, this project additionally uses a post-processor (`/libs/codegen`) that deletes many unused functions. The file `libs/windows-ext/Codegen.toml` controls which functions are kept. To regenerate the bindings after editing this file, run `just update-bindings` (requires [just](https://github.com/casey/just)).
 
 ### Todos
-- [ ] Improve the mess that is the current UI code
-  - Implement a reactive system using something like [reactive_graph](https://lib.rs/crates/reactive_graph)?
+- [x] Clean up the UI code
+- [ ] Implement a reactive system using something like [reactive_graph](https://lib.rs/crates/reactive_graph)?
 - [x] Settings window
   - [x] Toggle autostart
   - [x] Toggle brightness restore
@@ -53,7 +53,7 @@ Unfortunately, the Microsoft-provided [`windows-rs` crate](https://microsoft.git
   - [x] Reorder monitors
   - [ ] Change various delays/timeouts
 - [x] Hotkeys
-  - [ ] Allow for the customization of hotkeys
+  - [x] Allow for the customization of hotkeys
   - [ ] Refresh the monitor brightness when the hotkey is pressed
 - [x] Fluent design for Windows 11+
 - [x] Respect Dark/Light system setting
@@ -61,7 +61,7 @@ Unfortunately, the Microsoft-provided [`windows-rs` crate](https://microsoft.git
 - [ ] Support integrated laptop screens connected over I2C
 - [x] Support monitor hot plugging
 - [ ] Handle auto-hiding taskbar
-- [ ] Improve themes
+- [x] Custom accent and background colors
 - [x] Adapt icon to system theme
 - [x] Correctly handle display scaling
 
