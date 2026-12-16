@@ -1,10 +1,11 @@
 # Rusty Twinkle Tray
 
-This is a fork of [sidit77/rusty-twinkle-tray](https://github.com/sidit77/rusty-twinkle-tray) with a Windows 11 style interface and more of the features of the original [Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray).
-
 A small utility for quickly adjusting the brightness of external monitors using the DDC/CI protocol.
 
 Rusty Twinkle Tray is a work-in-progress rewrite of Twinkle Tray in Rust. A central goal of this rewrite is to start much faster so that monitor brightness can be adjusted as soon as possible after logging in.
+
+## Screenshot
+![image](https://github.com/user-attachments/assets/7f4c05d9-865d-4cdf-ae66-8f649b262912)
 
 ## Features
 - Can automatically restore the last set brightness after¹:
@@ -17,7 +18,7 @@ Rusty Twinkle Tray is a work-in-progress rewrite of Twinkle Tray in Rust. A cent
 - A "Turn off displays" button, through Windows, DDC/CI or both
 - Reorder and rename monitors
 - Windows 11 style flyout and settings
-- Small (~1.2mb) standalone executable
+- Small (~900kb) standalone executable
 - Built using native OS controls instead of electron
 - As inactive as possible when not in use
 - Minimal dependencies
@@ -25,7 +26,7 @@ Rusty Twinkle Tray is a work-in-progress rewrite of Twinkle Tray in Rust. A cent
 ¹*Many monitors tend to "forget" settings set over DDC/CI after temporarily losing power*
 
 ## Precompiled Binaries
-| [**DOWNLOAD**](../../releases/latest) |
+| [**DOWNLOAD**](https://github.com/sidit77/rusty-twinkle-tray/releases/latest) |
 |-----------------------------------------------------------------------------------------------------------------|
 
 ## Building
@@ -44,8 +45,8 @@ This program uses the default [UWP Controls](https://learn.microsoft.com/en-us/u
 Unfortunately, the Microsoft-provided [`windows-rs` crate](https://microsoft.github.io/windows-docs-rs/doc/windows/) does not include bindings for the `Window.UI.Xaml` namespace. To nevertheless use it with Rust, this project directly uses [`windows-bindgen`](https://crates.io/crates/windows-bindgen) to manually generate the missing bindings (`libs/windows-ext`). However, the generated bindings are quite large (~1.5m LOC; ~1m of that in a single file). To keep the IDE happy, this project additionally uses a post-processor (`/libs/codegen`) that deletes many unused functions. The file `libs/windows-ext/Codegen.toml` controls which functions are kept. To regenerate the bindings after editing this file, run `just update-bindings` (requires [just](https://github.com/casey/just)).
 
 ### Todos
-- [x] Clean up the UI code
-- [ ] Implement a reactive system using something like [reactive_graph](https://lib.rs/crates/reactive_graph)?
+- [ ] Improve the mess that is the current UI code
+  - Implement a reactive system using something like [reactive_graph](https://lib.rs/crates/reactive_graph)?
 - [x] Settings window
   - [x] Toggle autostart
   - [x] Toggle brightness restore
@@ -53,7 +54,7 @@ Unfortunately, the Microsoft-provided [`windows-rs` crate](https://microsoft.git
   - [x] Reorder monitors
   - [ ] Change various delays/timeouts
 - [x] Hotkeys
-  - [x] Allow for the customization of hotkeys
+  - [ ] Allow for the customization of hotkeys
   - [ ] Refresh the monitor brightness when the hotkey is pressed
 - [x] Fluent design for Windows 11+
 - [x] Respect Dark/Light system setting
@@ -61,7 +62,7 @@ Unfortunately, the Microsoft-provided [`windows-rs` crate](https://microsoft.git
 - [ ] Support integrated laptop screens connected over I2C
 - [x] Support monitor hot plugging
 - [ ] Handle auto-hiding taskbar
-- [x] Custom accent and background colors
+- [ ] Improve themes
 - [x] Adapt icon to system theme
 - [x] Correctly handle display scaling
 

@@ -41,7 +41,7 @@ impl From<&str> for MonitorPath {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Monitor {
     name: String,
     path: MonitorPath,

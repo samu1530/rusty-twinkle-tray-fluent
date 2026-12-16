@@ -139,6 +139,8 @@ impl App {
                     PowerEvent::MonitorOn => monitors.restore_levels_in(Duration::from_secs(10)),
                     PowerEvent::Resume => {
                         monitors.displays_changed();
+                        // Some monitors need longer than that to wake up, so try again
+                        monitors.restore_levels_in(Duration::from_secs(10));
                         sender.send_ignore(CustomEvent::Resumed);
                     }
                     _ => {}
@@ -244,12 +246,16 @@ impl App {
             }
             CustomEvent::OpenSettings => self.open_settings()?,
             CustomEvent::CloseSettings => return Ok(self.close_settings()),
-            CustomEvent::MonitorAdded { path, name } => self.add_monitor(path, name)?,
+            CustomEvent::MonitorAdded { path, name } => {
+                self.add_monitor(path, name)?;
+                self.update_settings_window();
+            }
             CustomEvent::MonitorRemoved { path } => {
                 info!("Monitor removed: {:?}", path);
-                self.features.remove(&path);
+                // Its features are kept, it may come back
                 self.ready.remove(&path);
                 self.flyout.unregister_monitor(&path)?;
+                self.update_settings_window();
             }
             CustomEvent::MonitorRenamed { path, name } => {
                 info!("Monitor renamed: {:?} -> {}", path, name);
@@ -257,9 +263,12 @@ impl App {
                 self.schedule_save();
             }
             CustomEvent::BrightnessChanged { path, value, adopt } => self.brightness_read(path, value, adopt)?,
+            CustomEvent::BrightnessUnavailable { path } => self.flyout.report_unavailable(&path)?,
             CustomEvent::ContrastChanged { path, value, adopt } => self.contrast_read(path, value, adopt)?,
             CustomEvent::VolumeChanged { path, value } => self.flyout.report_volume(&path, value)?,
             CustomEvent::MonitorFeaturesChanged { path, features } => {
+                let known = self.features.get(&path).copied().unwrap_or_default();
+                let features = features.or_known(known);
                 self.features.insert(path.clone(), features);
                 self.flyout.update_features(&path, features)?;
             }
@@ -284,22 +293,25 @@ impl App {
                 self.schedule_save();
             }
             CustomEvent::ToggleLinkedLevels => {
-                let linked = {
+                let current = self.flyout.levels();
+                let (linked, levels) = {
                     let mut config = self.config.lock_no_poison();
-                    config.linked_levels = !config.linked_levels;
-                    config.dirty = true;
-                    config.linked_levels
+                    let levels = config.toggle_linked(&current);
+                    (config.linked_levels, levels)
                 };
                 self.flyout.set_linked(linked)?;
+                self.set_levels(&levels)?;
                 self.schedule_save();
             }
             CustomEvent::ColorsChanged => self.update_colors()?,
             CustomEvent::ScheduleEdited => {
                 // Wait for the editing to settle before applying the result
+                self.scheduler.reset();
                 self.hold_schedule(Duration::from_secs(20));
                 self.schedule_save();
             }
-            // Give the monitors time to wake up, then apply the schedule again
+            // Give the monitors time to wake up. Afterwards only a time that started
+            // while the system slept is applied, so levels set by hand stay.
             CustomEvent::Resumed => self.hold_schedule(Duration::from_secs(10)),
             CustomEvent::ScheduleTick => self.check_schedule()?,
             CustomEvent::ConfigChanged => self.schedule_save(),
@@ -437,6 +449,17 @@ impl App {
         }
     }
 
+    /// Shows the monitors that are connected now, if the settings are open
+    fn update_settings_window(&mut self) {
+        // The text boxes are created again, so keep what was typed
+        self.commit_renames();
+        if let Some(window) = self.settings_window.as_mut() {
+            window
+                .rebuild(&self.features)
+                .unwrap_or_else(|err| warn!("Failed to update the settings window: {err}"));
+        }
+    }
+
     fn close_settings(&mut self) -> ControlFlow<()> {
         self.commit_renames();
         self.settings_window = None;
@@ -561,10 +584,8 @@ impl App {
         });
     }
 
-    /// Applies the current entry again, once `duration` has passed without
-    /// another reason to wait
+    /// Pauses the schedule until `duration` has passed without another reason to wait
     fn hold_schedule(&mut self, duration: Duration) {
-        self.scheduler.reset();
         self.schedule_hold = Some(Instant::now() + duration);
         self.schedule_timer.set(async move {
             Timer::after(duration + Duration::from_secs(1)).await;
@@ -593,6 +614,8 @@ impl App {
         if !levels.is_empty() {
             info!("Applying the {} adjustment", schedule::format_time(minutes));
             self.set_levels(&levels)?;
+            // Unlinking shouldn't undo the schedule
+            self.config.lock_no_poison().forget_unlinked_levels();
             self.schedule_save();
         }
 

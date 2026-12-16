@@ -62,10 +62,14 @@ fn color_picker(
         input.SetText(&HSTRING::from(color.hex()))?;
     }
     input.SetWidth(130.0)?;
-    let apply = fluent::text_button("Apply", cloned!([store, input] move || {
+    let hint = fluent::caption("Not a color code. Use 6 digits or letters A to F, like #40E0D0.")?;
+    fluent::set_visible(&hint, false)?;
+    let apply = fluent::text_button("Apply", cloned!([store, input, hint] move || {
         // Anything that isn't a color is left in the box for the user to fix
-        if let Some(color) = Rgb::parse(&input.Text()?.to_string()) {
-            set_color(&store, field, Some(color));
+        let color = Rgb::parse(&input.Text()?.to_string());
+        fluent::set_visible(&hint, color.is_none())?;
+        if color.is_some() {
+            set_color(&store, field, color);
         }
         Ok(())
     }))?;
@@ -80,5 +84,6 @@ fn color_picker(
         .with_child(&fluent::text(title, 14.0)?)?
         .with_child(&fluent::caption(description)?)?
         .with_child(&swatches)?
-        .with_child(&custom)
+        .with_child(&custom)?
+        .with_child(&hint)
 }

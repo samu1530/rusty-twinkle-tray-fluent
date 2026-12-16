@@ -53,6 +53,8 @@ pub enum CustomEvent {
     MonitorRemoved { path: MonitorPath },
     MonitorRenamed { path: MonitorPath, name: String },
     BrightnessChanged { path: MonitorPath, value: u32, adopt: bool },
+    /// The monitor didn't answer
+    BrightnessUnavailable { path: MonitorPath },
     ContrastChanged { path: MonitorPath, value: u32, adopt: bool },
     VolumeChanged { path: MonitorPath, value: u32 },
     MonitorFeaturesChanged { path: MonitorPath, features: MonitorFeatures },
@@ -134,7 +136,8 @@ fn main() -> ExitCode {
         .unwrap_or(LevelFilter::Warn);
     // A release build has no console, formatting every message for it would be wasted
     let console_level = if cfg!(debug_assertions) { LevelFilter::Trace } else { level };
-    logger::init(console_level, level);
+    logger::init(console_level, level, level.max(LevelFilter::Info), storage::log_path());
+    log::info!("Starting, version 6");
 
     match run() {
         Ok(()) => ExitCode::SUCCESS,

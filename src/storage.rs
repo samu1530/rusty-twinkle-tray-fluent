@@ -33,6 +33,11 @@ fn path() -> &'static Path {
     })
 }
 
+/// The log file, next to the settings
+pub fn log_path() -> PathBuf {
+    path().with_extension("log")
+}
+
 impl Config {
     pub fn restore() -> Result<Config> {
         let mut config = Self::default();

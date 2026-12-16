@@ -8,10 +8,10 @@ use std::mem::take;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 use std::thread::{spawn, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_lite::FutureExt;
-use log::{debug, trace, warn};
+use log::{debug, info, trace, warn};
 use loole::{unbounded, Receiver, Sender};
 
 use self::monitor::{monitor_task, MonitorCommand, PowerCommand, Query};
@@ -89,8 +89,9 @@ impl Drop for MonitorController {
 struct Worker {
     events: Sender<CustomEvent>,
     config: Arc<Mutex<Config>>,
-    monitors: BTreeMap<MonitorPath, ReducingSender<MonitorCommand>>,
-    threads: Vec<JoinHandle<()>>,
+    monitors: BTreeMap<MonitorPath, RunningMonitor>,
+    /// Threads of disconnected monitors that may still be busy
+    retired: Vec<JoinHandle<()>>,
     restore_at: Option<Instant>,
     read_at: Option<Instant>,
     rescan_at: Option<Instant>,
@@ -103,7 +104,7 @@ impl Worker {
             events,
             config,
             monitors: BTreeMap::new(),
-            threads: Vec::new(),
+            retired: Vec::new(),
             restore_at: None,
             read_at: None,
             rescan_at: None,
@@ -170,14 +171,14 @@ impl Worker {
 
     fn send(&self, path: &MonitorPath, command: MonitorCommand) {
         match self.monitors.get(path) {
-            Some(monitor) => monitor.send_ignore(command),
+            Some(running) => running.sender.send_ignore(command),
             None => warn!("Unknown monitor {:?}", path)
         }
     }
 
     fn send_all(&self, command: MonitorCommand) {
-        for monitor in self.monitors.values() {
-            monitor.send_ignore(command);
+        for running in self.monitors.values() {
+            running.sender.send_ignore(command);
         }
     }
 
@@ -196,28 +197,33 @@ impl Worker {
             self.rescan_at = None;
             // This also queries the monitors
             self.rescan(Levels::Restore);
-        } else if due(self.restore_at) || due(self.read_at) {
-            // While a restore or rescan is still waiting, the monitors may not have
-            // the right levels, so a read must not replace the saved ones
-            let restore = self.restore_at.is_some() || self.rescan_at.is_some();
+        } else if due(self.restore_at) {
+            self.restore_at = None;
             self.read_at = None;
-            self.restore_at = self.restore_at.filter(|at| *at > now);
-            self.query(restore);
+            self.query(Levels::Restore, false);
+        } else if due(self.read_at) {
+            self.read_at = None;
+            self.query(Levels::Read, false);
         }
     }
 
-    fn query(&self, restore: bool) {
+    fn query(&self, levels: Levels, reprobe: bool) {
+        let restore = levels == Levels::Restore;
+        // While a restore or rescan is still waiting, the monitors may not have
+        // the right levels, so a read must not replace the saved ones
+        let adopt = !restore && self.restore_at.is_none() && self.rescan_at.is_none();
         let config = self.config.lock_no_poison();
-        for (path, monitor) in &self.monitors {
+        for (path, running) in &self.monitors {
             let settings = config.monitors.get(path);
             let saved = settings.filter(|_| restore && config.restore_from_config);
             let query = Query {
                 contrast: settings.is_some_and(|s| s.show_contrast),
                 volume: settings.is_some_and(|s| s.show_volume),
                 power: settings.is_some_and(|s| s.show_power_button),
-                adopt: !restore
+                adopt,
+                reprobe
             };
-            monitor.send_ignore(MonitorCommand {
+            running.sender.send_ignore(MonitorCommand {
                 query: Some(query),
                 brightness: saved.and_then(|s| s.saved_brightness),
                 contrast: saved.filter(|_| query.contrast).and_then(|s| s.saved_contrast),
@@ -228,12 +234,35 @@ impl Worker {
     }
 
     fn stop_monitors(&mut self) {
-        // Dropping the senders ends the monitor threads
-        self.monitors.clear();
-        for thread in take(&mut self.threads) {
-            if thread.join().is_err() {
-                warn!("A monitor thread panicked");
+        // Dropping all senders first lets the threads finish side by side
+        let threads: Vec<_> = take(&mut self.monitors)
+            .into_values()
+            .map(RunningMonitor::close)
+            .chain(take(&mut self.retired))
+            .collect();
+        threads.into_iter().for_each(wait_for);
+    }
+
+    /// Gives monitors that show up at another connector their old settings back
+    fn prepare_settings(&self, found: &[Monitor]) {
+        let connected: Vec<MonitorPath> = found.iter().map(|m| m.path().clone()).collect();
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let mut changed = false;
+        {
+            let mut config = self.config.lock_no_poison();
+            for path in connected.iter().filter(|p| !self.monitors.contains_key(*p)) {
+                if config.inherit_settings(path, &connected) {
+                    info!("{path:?} gets the settings this monitor had at another connector");
+                }
+                config.monitor(path).last_seen = Some(now);
+                config.dirty = true;
+                changed = true;
             }
+        }
+        if changed {
+            self.events.send_ignore(CustomEvent::ConfigChanged);
         }
     }
 
@@ -244,9 +273,13 @@ impl Worker {
             Err(err) => {
                 // Keep the current ones, the displays are probably still changing
                 warn!("Failed to enumerate monitors: {err}");
-                if self.failed_rescans < RESCAN_ATTEMPTS {
-                    self.failed_rescans += 1;
-                    self.rescan_at = Some(Instant::now() + RESCAN_DELAY);
+                match levels {
+                    Levels::Read => self.query(Levels::Read, false),
+                    Levels::Restore if self.failed_rescans < RESCAN_ATTEMPTS => {
+                        self.failed_rescans += 1;
+                        self.rescan_at = Some(Instant::now() + RESCAN_DELAY);
+                    }
+                    Levels::Restore => {}
                 }
                 return;
             }
@@ -255,33 +288,68 @@ impl Worker {
         // Unnamed monitors are likely integrated displays
         found.retain(|m| !m.name().is_empty());
 
-        let known: Vec<MonitorPath> = self.monitors.keys().cloned().collect();
-        self.stop_monitors();
-
-        for path in &known {
-            if found.iter().all(|m| m.path() != path) {
-                self.events.send_ignore(CustomEvent::MonitorRemoved { path: path.clone() });
+        let gone: Vec<MonitorPath> = self
+            .monitors
+            .keys()
+            .filter(|path| found.iter().all(|m| m.path() != *path))
+            .cloned()
+            .collect();
+        for path in gone {
+            if let Some(running) = self.monitors.remove(&path) {
+                // It may take a while to notice that the monitor is gone, don't wait for that
+                self.retired.push(running.close());
             }
+            self.events.send_ignore(CustomEvent::MonitorRemoved { path });
         }
+        self.retired.retain(|thread| !thread.is_finished());
+
+        self.prepare_settings(&found);
 
         for monitor in found {
             let path = monitor.path().clone();
-            if !known.contains(&path) {
-                self.events.send_ignore(CustomEvent::MonitorAdded {
+            match self.monitors.remove(&path) {
+                Some(running) if running.monitor == monitor => {
+                    // Nothing changed, so it can keep working
+                    self.monitors.insert(path, running);
+                    continue;
+                }
+                // Windows uses another handle for it now
+                Some(running) => wait_for(running.close()),
+                None => self.events.send_ignore(CustomEvent::MonitorAdded {
                     path: path.clone(),
                     name: monitor.name().to_string()
-                });
+                })
             }
             let (sender, receiver) = reducing_spsc::channel();
             let events = self.events.clone();
-            self.threads.push(spawn(move || block_on(monitor_task(monitor, events, receiver))));
-            self.monitors.insert(path, sender);
+            let task = monitor.clone();
+            let thread = spawn(move || block_on(monitor_task(task, events, receiver)));
+            self.monitors.insert(path, RunningMonitor { monitor, sender, thread });
         }
 
-        match levels {
-            Levels::Restore => self.restore_at = Some(Instant::now()),
-            Levels::Read => self.read_at = Some(Instant::now())
-        }
+        self.query(levels, true);
+    }
+}
+
+/// A monitor and the thread that talks to it
+struct RunningMonitor {
+    monitor: Monitor,
+    sender: ReducingSender<MonitorCommand>,
+    thread: JoinHandle<()>
+}
+
+impl RunningMonitor {
+    /// Tells the thread to finish
+    fn close(self) -> JoinHandle<()> {
+        // Dropping the sender ends the thread
+        drop(self.sender);
+        self.thread
+    }
+}
+
+fn wait_for(thread: JoinHandle<()>) {
+    if thread.join().is_err() {
+        warn!("A monitor thread panicked");
     }
 }
 

@@ -302,6 +302,15 @@ impl BrightnessFlyout {
         self.monitor_controls.keys()
     }
 
+    /// The monitors in the order they are shown, and their brightness if it is known
+    pub fn levels(&self) -> Vec<(MonitorPath, Option<u32>)> {
+        self.monitor_controls
+            .keys()
+            .cloned()
+            .zip(self.monitor_controls.values().map(|entry| entry.brightness.value()))
+            .collect()
+    }
+
     pub fn rename_monitor(&self, path: &MonitorPath, name: String) -> Result<()> {
         match self.monitor_controls.get(path) {
             None => warn!("Monitor is not registered: {:?}", path),
@@ -355,6 +364,17 @@ impl BrightnessFlyout {
         };
         self.sync_all_displays()?;
         Ok(shown)
+    }
+
+    /// The monitor could not be read, so the level that is shown may be wrong
+    pub fn report_unavailable(&self, path: &MonitorPath) -> Result<()> {
+        match self.monitor_controls.get(path) {
+            None => {
+                warn!("Monitor is not registered: {:?}", path);
+                Ok(())
+            }
+            Some(entry) => entry.brightness.show_unavailable()
+        }
     }
 
     pub fn report_contrast(&self, path: &MonitorPath, value: u32) -> Result<bool> {
@@ -477,6 +497,14 @@ impl SliderRow {
         self.shown.store(value, Ordering::SeqCst);
         self.label.SetText(&hformat!("{}", value))?;
         self.slider.set_value(value as f64)
+    }
+
+    /// Shows that the value of the monitor isn't known
+    fn show_unavailable(&self) -> Result<()> {
+        if !self.in_use() {
+            self.label.SetText(h!("?"))?;
+        }
+        Ok(())
     }
 
     fn in_use(&self) -> bool {
